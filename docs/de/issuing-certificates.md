@@ -71,11 +71,11 @@ Für direkte API-Clients beschreibt die aktuelle OpenAPI-Spezifikation zusätzli
 
 ## Laufzeit-Zeitplan
 
-`certbro` folgt dem CA/B-Forum-Zeitplan für öffentlich vertrauenswürdige TLS-Zertifikate und beginnt aus Sicherheitsgründen jeweils einen Tag früher mit dem niedrigeren Default.
+`certbro` folgt dem CA/B-Forum-Zeitplan für öffentlich vertrauenswürdige TLS-Zertifikate und beginnt aus Sicherheitsgründen jeweils einen Tag früher mit dem niedrigeren Default. Die 100-Tage-Stufe beginnt am `2027-02-15`, weil regfish-API und DigiCert ab dann höchstens `99` Tage zulassen.
 
 - Vor `2026-03-14` ausgestellte Zertifikate: maximal `398` Tage, Default `397`
-- Ab `2026-03-14` und vor `2027-03-14`: maximal `200` Tage, Default `199`
-- Ab `2027-03-14` und vor `2029-03-14`: maximal `100` Tage, Default `99`
+- Ab `2026-03-14` und vor `2027-02-15`: maximal `200` Tage, Default `199`
+- Ab `2027-02-15` und vor `2029-03-14`: maximal `99` Tage, Default `98`
 - Ab `2029-03-14`: maximal `47` Tage, Default `46`
 
 Wenn `--validity-days` gesetzt wird, validiert `certbro` den Wert vor der Bestellung gegen das aktuell gültige Limit.

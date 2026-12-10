@@ -166,7 +166,7 @@ func (a *App) runConfigure(ctx context.Context, args []string, stateFile string,
 		if err := client.ValidateCredentials(ctx); err != nil {
 			return fmt.Errorf("validate API key: %w", err)
 		}
-		validatedAt := time.Now().UTC()
+		validatedAt := clock()
 		candidate.APIKeyValidatedAt = &validatedAt
 	}
 
@@ -265,7 +265,7 @@ func (a *App) runUpdate(args []string, root rootOptions, store *config.Store) er
 	if strings.TrimSpace(name) == "" {
 		return fmt.Errorf("--name is required")
 	}
-	if err := config.ValidateValidityDaysAt(validityDays, time.Now().UTC()); err != nil {
+	if err := config.ValidateValidityDaysAt(validityDays, clock()); err != nil {
 		return err
 	}
 
@@ -283,7 +283,7 @@ func (a *App) runUpdate(args []string, root rootOptions, store *config.Store) er
 
 	updated := *managed
 	updated.ValidityDays = validityDays
-	updated.UpdatedAt = time.Now().UTC()
+	updated.UpdatedAt = clock()
 
 	if err := config.SaveManagedCertificate(updated.OutputDir, updated); err != nil {
 		return err
@@ -302,7 +302,7 @@ func (a *App) runUpdate(args []string, root rootOptions, store *config.Store) er
 func (a *App) runIssue(ctx context.Context, args []string, root rootOptions, store *config.Store) error {
 	fs := flag.NewFlagSet("issue", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	defaultValidityDays := config.DefaultValidityDaysAt(time.Now().UTC())
+	defaultValidityDays := config.DefaultValidityDaysAt(clock())
 
 	var name string
 	var commonName string
@@ -352,7 +352,7 @@ func (a *App) runIssue(ctx context.Context, args []string, root rootOptions, sto
 	if strings.TrimSpace(outputDir) == "" {
 		outputDir = defaultManagedOutputDir(root.CertificatesDir, commonName)
 	}
-	if err := config.ValidateValidityDaysAt(validityDays, time.Now().UTC()); err != nil {
+	if err := config.ValidateValidityDaysAt(validityDays, clock()); err != nil {
 		return err
 	}
 	if err := config.ValidateRenewalTiming(validityDays, renewBeforeDays, reissueLeadDays); err != nil {
@@ -421,7 +421,7 @@ func (a *App) runIssue(ctx context.Context, args []string, root rootOptions, sto
 func (a *App) runIssuePair(ctx context.Context, args []string, root rootOptions, store *config.Store) error {
 	fs := flag.NewFlagSet("issue-pair", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	defaultValidityDays := config.DefaultValidityDaysAt(time.Now().UTC())
+	defaultValidityDays := config.DefaultValidityDaysAt(clock())
 
 	var nameBase string
 	var commonName string
@@ -469,7 +469,7 @@ func (a *App) runIssuePair(ctx context.Context, args []string, root rootOptions,
 	if strings.TrimSpace(outputDirBase) == "" {
 		outputDirBase = defaultManagedOutputDir(root.CertificatesDir, commonName)
 	}
-	if err := config.ValidateValidityDaysAt(validityDays, time.Now().UTC()); err != nil {
+	if err := config.ValidateValidityDaysAt(validityDays, clock()); err != nil {
 		return err
 	}
 	if err := config.ValidateRenewalTiming(validityDays, renewBeforeDays, reissueLeadDays); err != nil {
@@ -670,6 +670,7 @@ func (a *App) runRenew(ctx context.Context, args []string, root rootOptions, sto
 	var waitTimeout time.Duration
 	var waitInterval time.Duration
 	var quiet bool
+	var discardPending bool
 
 	fs.Var(&names, "name", "managed certificate name to renew, repeatable")
 	fs.BoolVar(&force, "force", false, "force renewal even if not due")
@@ -677,11 +678,20 @@ func (a *App) runRenew(ctx context.Context, args []string, root rootOptions, sto
 	fs.DurationVar(&waitTimeout, "wait-timeout", 30*time.Minute, "maximum time to wait for issuance")
 	fs.DurationVar(&waitInterval, "wait-interval", 30*time.Second, "poll interval while waiting for issuance")
 	fs.BoolVar(&quiet, "quiet", false, "suppress progress output during renewals")
+	fs.BoolVar(&discardPending, "discard-pending", false, "drop the pending order of the named certificates instead of renewing (staged orders are cancelled in the regfish Console; orders already sent to the CA are refused)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if discardPending {
+		if len(names) == 0 {
+			return fmt.Errorf("--discard-pending needs --name")
+		}
+		if force || validityDays != 0 {
+			return fmt.Errorf("--discard-pending cannot be combined with --force or --validity-days")
+		}
+	}
 	if validityDays > 0 {
-		if err := config.ValidateValidityDaysAt(validityDays, time.Now().UTC()); err != nil {
+		if err := config.ValidateValidityDaysAt(validityDays, clock()); err != nil {
 			return err
 		}
 	} else if validityDays < 0 {
@@ -718,11 +728,15 @@ func (a *App) runRenew(ctx context.Context, args []string, root rootOptions, sto
 		manager.Progress = newWriterProgressReporter(os.Stderr)
 	}
 
-	results, err := manager.Renew(ctx, names, force, validityDays, waitTimeout, waitInterval)
-	if err != nil {
-		return err
+	var results []OperationResult
+	if discardPending {
+		results, err = manager.DiscardPending(ctx, names)
+	} else {
+		results, err = manager.Renew(ctx, names, force, validityDays, waitTimeout, waitInterval)
 	}
 
+	// Report every certificate that was handled, also when others failed: the
+	// error below only names the failures.
 	for _, result := range results {
 		fmt.Printf("%s: %s", result.Name, result.Action)
 		if result.Message != "" {
@@ -738,7 +752,7 @@ func (a *App) runRenew(ctx context.Context, args []string, root rootOptions, sto
 			}
 		}
 	}
-	return nil
+	return err
 }
 
 func (a *App) runInstall(args []string, root rootOptions, store *config.Store) error {
@@ -925,9 +939,48 @@ func (a *App) storeForRenew(root rootOptions, store *config.Store) (*config.Stor
 			continue
 		}
 		seen[key] = struct{}{}
+		if cert.OutputDir != "" {
+			seen[filepath.Clean(cert.OutputDir)] = struct{}{}
+		}
+		merged.ManagedCertificates = append(merged.ManagedCertificates, cert)
+	}
+	// Certificates issued with an --output-dir outside the certificates
+	// directory are only known from the state file. Dropping them here would
+	// also drop them from state.json on the next save, and they would never be
+	// renewed again. Entries inside the certificates directory are taken from
+	// discovery alone: their directory is the source of truth.
+	for _, cert := range store.ManagedCertificates {
+		if cert.OutputDir == "" || pathWithinDir(certificatesDir, cert.OutputDir) {
+			continue
+		}
+		if _, ok := seen[cert.Name]; ok && cert.Name != "" {
+			continue
+		}
+		if _, ok := seen[filepath.Clean(cert.OutputDir)]; ok {
+			continue
+		}
+		seen[cert.Name] = struct{}{}
+		seen[filepath.Clean(cert.OutputDir)] = struct{}{}
 		merged.ManagedCertificates = append(merged.ManagedCertificates, cert)
 	}
 	return &merged, nil
+}
+
+// pathWithinDir reports whether path is dir itself or lies below it.
+func pathWithinDir(dir, path string) bool {
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return false
+	}
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absDir, absPath)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
 func firstNonEmpty(values ...string) string {
@@ -1119,7 +1172,7 @@ func buildIssuePairManagedCertificates(opts issuePairOptions) (config.ManagedCer
 }
 
 func persistIssuePairSettings(store *config.Store, stateFile string, names []string, integration deploy.WebserverIntegration, installHook string) error {
-	now := time.Now().UTC()
+	now := clock()
 	for _, name := range names {
 		managed, _ := store.FindManagedCertificate(name)
 		if managed == nil {

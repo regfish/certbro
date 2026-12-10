@@ -194,7 +194,7 @@ Wait until the hostname resolves to the server before continuing.
 Install the latest public Linux release:
 
 ```sh
-curl -fsSL https://install.certbro.com/rf | sudo sh
+curl -fsSL https://regfish.com/certbro/install.sh | sudo sh
 certbro version
 ```
 

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -411,8 +412,8 @@ func TestStartOrderRejectsUnknownProductBeforeOrdering(t *testing.T) {
 }
 
 func TestRenewOneAppliesValidityOverrideToRenewalOrder(t *testing.T) {
-	oldValidUntil := time.Now().UTC().Add(60 * 24 * time.Hour)
-	newValidUntil := time.Now().UTC().Add(90 * 24 * time.Hour)
+	oldValidUntil := clock().Add(60 * 24 * time.Hour)
+	newValidUntil := clock().Add(90 * 24 * time.Hour)
 	var gotValidityDays int
 	var gotRenewalOf string
 
@@ -534,6 +535,18 @@ func TestRenewOneAppliesValidityOverrideToRenewalOrder(t *testing.T) {
 	}
 	if gotRenewalOf != "OLDCERT" {
 		t.Fatalf("CreateCertificate renewal_of_certificate_id = %q, want OLDCERT", gotRenewalOf)
+	}
+	// --validity-days is one-off: the stored value stays for later renewals.
+	stored, _ := manager.Store.FindManagedCertificate("example-com")
+	if stored == nil || stored.ValidityDays != 199 {
+		t.Fatalf("stored validity_days = %+v, want 199 kept after a one-off override", stored)
+	}
+	saved, err := config.LoadManagedCertificate(filepath.Join(outputDir, config.ManagedCertFileName))
+	if err != nil {
+		t.Fatalf("LoadManagedCertificate() error = %v", err)
+	}
+	if saved.ValidityDays != 199 {
+		t.Fatalf("saved validity_days = %d, want 199 kept after a one-off override", saved.ValidityDays)
 	}
 }
 
@@ -905,6 +918,31 @@ func TestRenewOneKeepsPurchasedBaseValidityForRenewalOrder(t *testing.T) {
 }
 
 func TestRenewOneKeepsPendingActionRequiredWithoutWaiting(t *testing.T) {
+	result, _ := renewPendingActionRequiredOrder(t)
+	if result.Message != "waiting for order completion in the regfish Console" {
+		t.Fatalf("result.Message = %q, want the plain waiting message", result.Message)
+	}
+}
+
+// From 2027-02-15 the regfish Console refuses to complete a staged order that
+// stores more than 99 days. certbro must say so instead of waiting silently.
+func TestRenewOneFlagsStagedOrderAboveTheCurrentLimit(t *testing.T) {
+	setClock(t, time.Date(2027, 2, 15, 6, 0, 0, 0, time.UTC))
+	result, progress := renewPendingActionRequiredOrder(t)
+	for _, want := range []string{"stores 199 days", "99-day maximum", "refuse to complete", "--discard-pending"} {
+		if !strings.Contains(result.Message, want) {
+			t.Fatalf("result.Message = %q, want it to contain %q", result.Message, want)
+		}
+	}
+	if !strings.Contains(strings.Join(progress.steps, "\n"), "refuse to complete") {
+		t.Fatalf("progress = %q, want the warning as a step", progress.steps)
+	}
+}
+
+// renewPendingActionRequiredOrder renews a certificate whose staged OV order
+// (199 days) still waits for completion in the regfish Console.
+func renewPendingActionRequiredOrder(t *testing.T) (*OperationResult, *recordingProgressReporter) {
+	t.Helper()
 	var createCalled bool
 	var downloadCalled bool
 
@@ -962,7 +1000,7 @@ func TestRenewOneKeepsPendingActionRequiredWithoutWaiting(t *testing.T) {
 			CertificateID:         "OVPENDING",
 			CommonName:            "example.com",
 			Product:               "SecureSite",
-			RequestedAt:           time.Now().UTC(),
+			RequestedAt:           clock(),
 			RequestedValidityDays: 199,
 			ActionRequired:        true,
 			PendingReason:         "organization_required",
@@ -973,6 +1011,8 @@ func TestRenewOneKeepsPendingActionRequiredWithoutWaiting(t *testing.T) {
 	}
 
 	manager := NewManager(client, &config.Store{Version: config.CurrentVersion}, filepath.Join(root, "state.json"))
+	progress := &recordingProgressReporter{}
+	manager.Progress = progress
 	result, err := manager.renewOne(context.Background(), &config.ManagedCertificate{
 		Name:          "example-com",
 		CommonName:    "example.com",
@@ -997,6 +1037,7 @@ func TestRenewOneKeepsPendingActionRequiredWithoutWaiting(t *testing.T) {
 	if createCalled || downloadCalled {
 		t.Fatalf("unexpected order/download activity: create=%v download=%v", createCalled, downloadCalled)
 	}
+	return result, progress
 }
 
 func TestRenewOneResumesPendingDVOrderWhenValidationAppearsLater(t *testing.T) {
@@ -1100,7 +1141,7 @@ func TestRenewOneResumesPendingDVOrderWhenValidationAppearsLater(t *testing.T) {
 			CertificateID:         "PENDINGCERT",
 			CommonName:            "example.com",
 			Product:               "RapidSSL",
-			RequestedAt:           time.Now().UTC(),
+			RequestedAt:           clock(),
 			RequestedValidityDays: 199,
 		},
 	}); err != nil {
@@ -1199,7 +1240,7 @@ func TestRenewOneReturnsAfterProvisioningOVValidationWhileProviderApprovalRemain
 			Product:                "SecureSite",
 			ProductValidationLevel: "ov",
 			OrganizationRequired:   true,
-			RequestedAt:            time.Now().UTC(),
+			RequestedAt:            clock(),
 			RequestedValidityDays:  199,
 			OrganizationID:         "hdl_ABCDEFGHJKLMN",
 			ActionRequired:         true,
@@ -1314,7 +1355,7 @@ func TestRenewOneFinalizesAlreadyIssuedPendingOrder(t *testing.T) {
 			CertificateID:         "PENDINGCERT",
 			CommonName:            "example.com",
 			Product:               "SecureSite",
-			RequestedAt:           time.Now().UTC(),
+			RequestedAt:           clock(),
 			RequestedValidityDays: 199,
 			OrganizationID:        "hdl_ABCDEFGHJKLMN",
 		},
@@ -1347,8 +1388,8 @@ func TestRenewOneFinalizesAlreadyIssuedPendingOrder(t *testing.T) {
 }
 
 func TestRenewOneRejectsValidityOverrideForReissue(t *testing.T) {
-	validUntil := time.Now().UTC().Add(2 * 24 * time.Hour)
-	contractValidUntil := time.Now().UTC().Add(90 * 24 * time.Hour)
+	validUntil := clock().Add(2 * 24 * time.Hour)
+	contractValidUntil := clock().Add(90 * 24 * time.Hour)
 
 	server, err := testutil.NewLocalServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/tls/certificate/OLDCERT" {
@@ -1670,7 +1711,7 @@ func TestRenewOneTimeoutIncludesPendingResumeHint(t *testing.T) {
 			CertificateID: "PENDINGCERT",
 			CommonName:    "example.com",
 			Product:       "RapidSSL",
-			RequestedAt:   time.Now().UTC(),
+			RequestedAt:   clock(),
 		},
 	}); err != nil {
 		t.Fatalf("WritePending() error = %v", err)
@@ -1691,5 +1732,206 @@ func TestRenewOneTimeoutIncludesPendingResumeHint(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "certbro renew --name example-com") {
 		t.Fatalf("renewOne() error = %q, want resume hint", err.Error())
+	}
+}
+
+// From 2027-02-15 the regfish API rejects day-priced terms above 99 days.
+// A certificate stored with 199 days must renew with the new default instead.
+func TestRenewOneLowersStoredValidityAtThe99DayCutOver(t *testing.T) {
+	setClock(t, time.Date(2027, 2, 15, 6, 0, 0, 0, time.UTC))
+	oldValidUntil := time.Date(2027, 2, 20, 10, 0, 0, 0, time.UTC)
+	var gotValidityDays int
+
+	server, err := testutil.NewLocalServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/tls/certificate/OLDCERT":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"success": true,
+				"response": {
+					"id": "OLDCERT",
+					"status": "issued",
+					"common_name": "example.com",
+					"product": "SecureSite",
+					"provider": "digicert",
+					"dns_names": ["example.com"],
+					"order_state": "ISSUED",
+					"renewal_supported": true,
+					"reissue_supported": true,
+					"validity_days": 199,
+					"certificate_pem_available": true,
+					"valid_until": "` + oldValidUntil.Format(time.RFC3339) + `",
+					"contract_valid_until": "` + oldValidUntil.Format(time.RFC3339) + `"
+				}
+			}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/tls/products":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"success": true,
+				"response": [
+					{"sku": "SecureSite", "name": "Secure Site", "type": "ov", "ca": "digicert", "validation_level": "ov", "organization_required": true}
+				]
+			}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/tls/certificate":
+			var req api.TLSCertificateRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Fatalf("Decode() error = %v", err)
+			}
+			gotValidityDays = req.ValidityDays
+			w.Header().Set("Content-Type", "application/json")
+			if req.ValidityDays > 99 {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"success": false, "code": 14001, "message": "The requested validity_days must be between 1 and 99"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{
+				"success": true,
+				"response": {
+					"id": "NEWCERT",
+					"status": "pending",
+					"common_name": "example.com",
+					"product": "SecureSite",
+					"provider": "digicert",
+					"dns_names": ["example.com"],
+					"order_state": "ACTION_REQUIRED",
+					"action_required": true,
+					"completion_url": "https://dash.regfish.com/my/certs/NEWCERT/complete",
+					"validity_days": 98,
+					"certificate_pem_available": false
+				}
+			}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	if err != nil {
+		t.Fatalf("NewLocalServer() error = %v", err)
+	}
+	defer server.Close()
+
+	client, err := api.NewClient("secret", server.URL, "certbro/test")
+	if err != nil {
+		t.Fatalf("NewClient() error = %v", err)
+	}
+	client.HTTPClient = server.Client()
+
+	root := t.TempDir()
+	manager := NewManager(client, &config.Store{Version: config.CurrentVersion}, filepath.Join(root, "state.json"))
+	progress := &recordingProgressReporter{}
+	manager.Progress = progress
+	managed := &config.ManagedCertificate{
+		Name:            "example-com",
+		CommonName:      "example.com",
+		Product:         "SecureSite",
+		OutputDir:       filepath.Join(root, "example.com"),
+		CertificateID:   "OLDCERT",
+		ValidityDays:    199,
+		RenewBeforeDays: 14,
+		ReissueLeadDays: 14,
+	}
+	if _, err := manager.renewOne(context.Background(), managed, false, 0, time.Minute, time.Millisecond); err != nil {
+		t.Fatalf("renewOne() error = %v", err)
+	}
+	if gotValidityDays != 98 {
+		t.Fatalf("CreateCertificate validity_days = %d, want 98", gotValidityDays)
+	}
+	if managed.ValidityDays != 98 {
+		t.Fatalf("managed.ValidityDays = %d, want 98 persisted", managed.ValidityDays)
+	}
+	if !strings.Contains(strings.Join(progress.steps, "\n"), "regfish API limit") {
+		t.Fatalf("progress = %q, want a note naming the regfish API limit", progress.steps)
+	}
+}
+
+// TestRenewContinuesAfterAFailingCertificate covers a timer run over several
+// certificates: the first one fails, the other two must still be renewed, and
+// the run reports the failure at the end.
+func TestRenewContinuesAfterAFailingCertificate(t *testing.T) {
+	expiring := clock().Add(5 * 24 * time.Hour)
+	renewed := clock().Add(95 * 24 * time.Hour)
+	var mu sync.Mutex
+	var created []string
+
+	server, err := testutil.NewLocalServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		path := r.URL.Path
+		switch {
+		case r.Method == http.MethodGet && path == "/tls/certificate/OLD-A":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"success": false, "message": "upstream failure"}`))
+		case r.Method == http.MethodGet && (path == "/tls/certificate/OLD-B" || path == "/tls/certificate/OLD-C"):
+			id := strings.TrimPrefix(path, "/tls/certificate/")
+			cn := strings.ToLower(strings.TrimPrefix(id, "OLD-")) + ".example"
+			_, _ = w.Write([]byte(`{"success": true, "response": {"id": "` + id + `", "status": "issued", "common_name": "` + cn + `", "product": "RapidSSL", "dns_names": ["` + cn + `"], "order_state": "ISSUED", "renewal_supported": true, "reissue_supported": true, "certificate_pem_available": true, "valid_until": "` + expiring.Format(time.RFC3339) + `", "contract_valid_until": "` + expiring.Format(time.RFC3339) + `"}}`))
+		case r.Method == http.MethodGet && path == "/tls/products":
+			_, _ = w.Write([]byte(`{"success": true, "response": [{"sku": "RapidSSL", "name": "RapidSSL", "type": "dv", "ca": "digicert"}]}`))
+		case r.Method == http.MethodPost && path == "/tls/certificate":
+			var req api.TLSCertificateRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Errorf("decode create request: %v", err)
+			}
+			mu.Lock()
+			created = append(created, req.RenewalOfCertificateID)
+			mu.Unlock()
+			id := strings.Replace(req.RenewalOfCertificateID, "OLD-", "NEW-", 1)
+			_, _ = w.Write([]byte(`{"success": true, "response": {"id": "` + id + `", "status": "pending", "common_name": "` + req.CommonName + `", "product": "RapidSSL", "dns_names": ["` + req.CommonName + `"], "order_state": "PENDING", "certificate_pem_available": false}}`))
+		case r.Method == http.MethodGet && strings.HasPrefix(path, "/tls/certificate/NEW-") && strings.HasSuffix(path, "/download/pem"):
+			w.Header().Set("Content-Type", "application/x-pem-file")
+			_, _ = w.Write([]byte("-----BEGIN CERTIFICATE-----\nAQ==\n-----END CERTIFICATE-----\n-----BEGIN CERTIFICATE-----\nAQ==\n-----END CERTIFICATE-----\n"))
+		case r.Method == http.MethodGet && strings.HasPrefix(path, "/tls/certificate/NEW-") && strings.HasSuffix(path, "/download/zip"):
+			http.Error(w, `{"message":"Not found"}`, http.StatusNotFound)
+		case r.Method == http.MethodGet && strings.HasPrefix(path, "/tls/certificate/NEW-"):
+			id := strings.TrimPrefix(path, "/tls/certificate/")
+			cn := strings.ToLower(strings.TrimPrefix(id, "NEW-")) + ".example"
+			_, _ = w.Write([]byte(`{"success": true, "response": {"id": "` + id + `", "status": "issued", "common_name": "` + cn + `", "product": "RapidSSL", "dns_names": ["` + cn + `"], "order_state": "ISSUED", "renewal_supported": true, "reissue_supported": true, "certificate_pem_available": true, "valid_until": "` + renewed.Format(time.RFC3339) + `", "contract_valid_until": "` + renewed.Format(time.RFC3339) + `"}}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, path)
+			http.NotFound(w, r)
+		}
+	}))
+	if err != nil {
+		t.Fatalf("NewLocalServer() error = %v", err)
+	}
+	defer server.Close()
+	client, err := api.NewClient("secret", server.URL, "certbro/test")
+	if err != nil {
+		t.Fatalf("NewClient() error = %v", err)
+	}
+	client.HTTPClient = server.Client()
+
+	root := t.TempDir()
+	store := &config.Store{Version: config.CurrentVersion}
+	for _, name := range []string{"a", "b", "c"} {
+		store.UpsertManagedCertificate(config.ManagedCertificate{
+			Name:            name,
+			CommonName:      name + ".example",
+			Product:         "RapidSSL",
+			OutputDir:       filepath.Join(root, name),
+			CertificateID:   "OLD-" + strings.ToUpper(name),
+			ValidityDays:    90,
+			RenewBeforeDays: 30,
+			ReissueLeadDays: 2,
+		})
+	}
+	manager := NewManager(client, store, filepath.Join(root, "state.json"))
+	manager.Progress = &recordingProgressReporter{}
+
+	results, err := manager.Renew(context.Background(), nil, false, 0, time.Minute, time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "renew a:") {
+		t.Fatalf("Renew() error = %v, want the failure of a reported", err)
+	}
+	if strings.Contains(err.Error(), "renew b:") || strings.Contains(err.Error(), "renew c:") {
+		t.Fatalf("Renew() error = %v, want only a to fail", err)
+	}
+	if len(results) != 2 || results[0].Name != "b" || results[1].Name != "c" {
+		t.Fatalf("results = %+v, want b and c handled after a failed", results)
+	}
+	for _, result := range results {
+		if result.Action != "renewal-order" || !result.Changed {
+			t.Fatalf("result %s = %+v, want a completed renewal order", result.Name, result)
+		}
+	}
+	if strings.Join(created, ",") != "OLD-B,OLD-C" {
+		t.Fatalf("created renewals = %v, want OLD-B and OLD-C", created)
 	}
 }

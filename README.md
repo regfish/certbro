@@ -82,7 +82,8 @@ sudo certbro install
 - Immediate replacement: `certbro renew --name example-com --force`
 - One-off renewal lifetime override: `certbro renew --name example-com --force --validity-days 30`
 - Pending issuance after a timeout: rerun `certbro renew --name example-com` to resume monitoring the existing request
-- If `--validity-days` is omitted, `certbro` uses a date-aware default with a one-day safety margin before each CA/B Forum transition: `199` days from 2026-03-14, `99` days from 2027-03-14, and `46` days from 2029-03-14
+- Drop a staged OV order that can no longer be completed: `certbro renew --name example-com --discard-pending`, then renew again
+- If `--validity-days` is omitted, `certbro` uses a date-aware default with a one-day safety margin before each CA/B Forum transition: `199` days from 2026-03-14, `98` days from 2027-02-15 (regfish API and DigiCert allow at most 99 days ahead of the CA/B Forum date), and `46` days from 2029-03-14
 - Quiet output for automation: add `--quiet` to `issue` or `renew`
 
 ## Documentation

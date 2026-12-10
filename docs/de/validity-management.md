@@ -51,11 +51,15 @@ Offizielle maximale CA/B-Forum-Laufzeiten:
 - ab `2027-03-15`: `100` Tage
 - ab `2029-03-15`: `47` Tage
 
-Die schedule-aware Defaults in `certbro`:
+Die 100-Tage-Stufe kommt bei `certbro` nicht erst zum CA/B-Forum-Stichtag. DigiCert stellt ab `2027-03-01` höchstens `99` Tage aus, und die regfish-API weist tagesbepreiste Laufzeiten über `99` Tage schon ab `2027-02-15` ab, damit eine Bestellung, die noch auf ihre Validierung wartet, nicht kürzer ausgestellt wird als berechnet. `certbro` schaltet deshalb am `2027-02-15` um.
 
-- ab `2026-03-14`: `199` Tage
-- ab `2027-03-14`: `99` Tage
-- ab `2029-03-14`: `46` Tage
+Limits und schedule-aware Defaults in `certbro`:
+
+- ab `2026-03-14`: maximal `200` Tage, Default `199`
+- ab `2027-02-15`: maximal `99` Tage, Default `98`
+- ab `2029-03-14`: maximal `47` Tage, Default `46`
+
+Der Default liegt wie bei den übrigen Stufen einen Tag unter dem Maximum.
 
 ## Was mit älteren gespeicherten Werten passiert
 
@@ -64,8 +68,8 @@ Wenn ein verwaltetes Zertifikat noch einen inzwischen zu hohen Wert gespeichert 
 Beispiel:
 
 - für `example.com` sind noch `199` Tage gespeichert
-- das Renewal läuft am oder nach `2027-03-14`
-- die nächste effektive Bestellung verwendet `99` Tage
+- das Renewal läuft am oder nach `2027-02-15`
+- die nächste effektive Bestellung verwendet `98` Tage
 - der gespeicherte `validity_days`-Wert wird während der Renewal-Verarbeitung aktualisiert, sobald der Managed State fortgeschrieben wird
 
 Diese automatische Anpassung gilt für gespeicherte Werte während der Renewal-Verarbeitung. Explizite CLI-Eingaben bleiben weiterhin strikt:

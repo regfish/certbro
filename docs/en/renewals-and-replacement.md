@@ -87,14 +87,27 @@ Official CA/B Forum limits:
 - from `2027-03-15`: `100` days maximum
 - from `2029-03-15`: `47` days maximum
 
-`certbro` starts using the lower default one day earlier as a safety margin. The corresponding `certbro` defaults are:
+`certbro` starts using the lower default one day earlier as a safety margin. The 100-day step comes earlier still, on `2027-02-15`, because the regfish API and DigiCert allow at most `99` days from then on (details in [Validity Management](validity-management.md)). The corresponding `certbro` defaults are:
 
 - before `2026-03-14`: `397` days
 - from `2026-03-14`: `199` days
-- from `2027-03-14`: `99` days
+- from `2027-02-15`: `98` days (maximum `99`)
 - from `2029-03-14`: `46` days
 
 For detailed examples, see [Validity Management](validity-management.md).
+
+## Discard a Pending Order
+
+An OV/business order that waits for completion in the regfish Console (`action_required`) can get stuck, for example when its stored term is no longer sold: from `2027-02-15` the Console completes day-priced terms of at most `99` days. As long as such an order is pending, `certbro renew` keeps waiting for it, and the regfish API does not accept another renewal of the same certificate.
+
+```bash
+sudo certbro renew --name example-com --discard-pending
+sudo certbro renew --name example-com
+```
+
+`--discard-pending` cancels the staged order through the regfish API. A staged order has not been sent to the CA and has not been charged, so discarding it costs nothing. `certbro` then removes the pending key material, points the managed state back at the certificate in the `live` directory and lets the next `renew` order a regular renewal of it. Orders that already ended as cancelled or rejected, or that the API no longer knows, are dropped the same way.
+
+An order that has already been sent to the CA is refused, because it may already be charged; finish it with `certbro renew --name example-com`. `--discard-pending` needs `--name` and cannot be combined with `--force` or `--validity-days`.
 
 ## Replace an Active Certificate Quickly
 

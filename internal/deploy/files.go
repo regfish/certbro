@@ -6,10 +6,12 @@ package deploy
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	certcrypto "github.com/regfish/certbro/internal/crypto"
@@ -146,6 +148,25 @@ func ClearPending(outputDir string) error {
 		return fmt.Errorf("remove pending dir %s: %w", pendingDir, err)
 	}
 	return nil
+}
+
+// LoadLiveCertificateID returns the certificate_id of the deployed certificate,
+// or "" when nothing has been deployed to outputDir yet.
+func LoadLiveCertificateID(outputDir string) (string, error) {
+	raw, err := os.ReadFile(filepath.Join(outputDir, "live", "metadata.json"))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+		return "", fmt.Errorf("read live metadata: %w", err)
+	}
+	var metadata struct {
+		CertificateID string `json:"certificate_id"`
+	}
+	if err := json.Unmarshal(raw, &metadata); err != nil {
+		return "", fmt.Errorf("parse live metadata: %w", err)
+	}
+	return strings.TrimSpace(metadata.CertificateID), nil
 }
 
 // WriteArtifacts writes live and archived certificate artifacts atomically.

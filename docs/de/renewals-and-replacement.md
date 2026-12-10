@@ -87,14 +87,27 @@ Offizielle CA/B-Forum-Limits:
 - ab `2027-03-15`: maximal `100` Tage
 - ab `2029-03-15`: maximal `47` Tage
 
-`certbro` beginnt aus Sicherheitsgründen jeweils einen Tag früher mit dem niedrigeren Default. Die dazugehörigen schedule-aware Defaults sind:
+`certbro` beginnt aus Sicherheitsgründen jeweils einen Tag früher mit dem niedrigeren Default. Die 100-Tage-Stufe kommt noch früher, am `2027-02-15`, weil regfish-API und DigiCert ab dann höchstens `99` Tage zulassen (Details in der [Laufzeitverwaltung](validity-management.md)). Die dazugehörigen schedule-aware Defaults sind:
 
 - vor `2026-03-14`: `397` Tage
 - ab `2026-03-14`: `199` Tage
-- ab `2027-03-14`: `99` Tage
+- ab `2027-02-15`: `98` Tage (Maximum `99`)
 - ab `2029-03-14`: `46` Tage
 
 Für konkrete Beispiele siehe [Laufzeitverwaltung](validity-management.md).
+
+## Offene Bestellung verwerfen
+
+Eine OV-/Business-Bestellung, die im regfish dash auf ihren Abschluss wartet (`action_required`), kann hängen bleiben, zum Beispiel wenn ihre gespeicherte Laufzeit nicht mehr verkauft wird: Ab `2027-02-15` schließt der dash tagesbepreiste Laufzeiten nur noch bis `99` Tage ab. Solange eine solche Bestellung offen ist, wartet `certbro renew` weiter auf sie, und die regfish-API nimmt keine weitere Verlängerung desselben Zertifikats an.
+
+```bash
+sudo certbro renew --name example-com --discard-pending
+sudo certbro renew --name example-com
+```
+
+`--discard-pending` storniert die gestufte Bestellung über die regfish-API. Eine gestufte Bestellung wurde noch nicht an die CA geschickt und noch nicht berechnet, das Verwerfen kostet also nichts. Danach entfernt `certbro` das offene Schlüsselmaterial, setzt den verwalteten Zustand auf das Zertifikat im `live`-Verzeichnis zurück und lässt das nächste `renew` eine reguläre Verlängerung bestellen. Bestellungen, die bereits storniert oder abgelehnt sind oder die die API nicht mehr kennt, werden genauso verworfen.
+
+Eine Bestellung, die bereits an die CA ging, wird abgelehnt, weil sie schon berechnet sein kann; sie wird mit `certbro renew --name example-com` abgeschlossen. `--discard-pending` braucht `--name` und lässt sich nicht mit `--force` oder `--validity-days` kombinieren.
 
 ## Aktives Zertifikat schnell ersetzen
 

@@ -50,7 +50,7 @@ sudo certbro issue \
 
 Without an explicit `--output-dir`, `certbro` writes to `/etc/certbro/example.com` under the Linux defaults.
 
-If `--validity-days` is omitted, `certbro` chooses a date-aware default with a one-day safety margin before each CA/B Forum transition. The current defaults are `199` days from `2026-03-14`, `99` days from `2027-03-14`, and `46` days from `2029-03-14`.
+If `--validity-days` is omitted, `certbro` chooses a date-aware default with a one-day safety margin before each CA/B Forum transition. The current defaults are `199` days from `2026-03-14`, `98` days from `2027-02-15` (see [Validity Management](validity-management.md) for why this step comes early), and `46` days from `2029-03-14`.
 
 After a successful issue, `certbro` writes:
 

@@ -194,7 +194,7 @@ Warten, bis der Hostname auf die Server-IP auflöst, bevor es weitergeht.
 Aktuelle öffentliche Linux-Release installieren:
 
 ```sh
-curl -fsSL https://install.certbro.com/rf | sudo sh
+curl -fsSL https://regfish.com/certbro/install.sh | sudo sh
 certbro version
 ```
 

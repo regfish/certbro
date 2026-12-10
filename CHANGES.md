@@ -2,6 +2,20 @@
 
 This file summarizes notable changes from the most recent committed updates.
 
+## 2026-12-10 (v0.1.11)
+
+- Moved the 99-day validity step from `2027-03-14` to `2027-02-15`. The regfish API rejects day-priced terms above 99 days from that date, and DigiCert issues at most 99 days from `2027-03-01`, ahead of the CA/B Forum 100-day limit on `2027-03-15`. Renewals between `2027-02-15` and `2027-03-13` with a stored `validity_days` of 199 would otherwise fail.
+- The certbro maximum is now `99` days from `2027-02-15` (not `100`), the default `98`. Stored values above the maximum are lowered to the default during `certbro renew`, explicit `--validity-days` above `99` are rejected.
+- Limit messages name the rule behind the active step (CA/B Forum or regfish API).
+- `certbro renew` warns when a staged OV/business order stores more days than the current maximum: from `2027-02-15` the regfish Console refuses to complete such an order. The message points to `--discard-pending` instead of reporting a plain wait.
+- `certbro renew` no longer stops at the first failing certificate: it renews all others, prints every result and exits non-zero with all errors at the end. A timer run with one broken certificate used to leave every later one to expire.
+- `certbro renew` with `--certificates-dir` keeps certificates whose `--output-dir` lies outside that directory. They were dropped from the run and from `state.json` and never renewed again.
+- `certbro renew --validity-days` is one-off as documented: it applies to the order of this run only and no longer overwrites the stored `validity_days`.
+- New `certbro renew --name … --discard-pending`: cancels a staged order through the regfish API (`POST /tls/certificate/{id}/cancel`, nothing sent to the CA, nothing charged), drops the local pending state and points the managed state back at the deployed certificate, so the next `renew` orders a regular renewal. Orders that already ended or are unknown to the API are dropped the same way; orders already sent to the CA are refused. Needs the regfish API change that lets staged orders be cancelled.
+- `certbro renew` now stops with a hint to `--discard-pending` when a pending order ended as cancelled or rejected, instead of failing on every run.
+- Date-dependent decisions in `internal/app` use one pinned clock in tests, so the suite no longer depends on the day it runs (two renewal tests would have failed from `2027-02-15`).
+- `scripts/mock-regfish-api.go` follows the same schedule: default `validity_days` is the current maximum, day-priced terms above 99 days are rejected from `2027-02-15`, and `REGFISH_MOCK_NOW` pins the clock.
+
 ## 2026-03-23
 
 - `certbro issue`, `certbro import`, and `certbro issue-pair` now derive their output directories from `--certificates-dir` plus `common-name` when no explicit output path is passed.

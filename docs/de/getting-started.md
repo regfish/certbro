@@ -50,7 +50,7 @@ sudo certbro issue \
 
 Ohne explizites `--output-dir` schreibt `certbro` bei den Linux-Defaults nach `/etc/certbro/example.com`.
 
-Wenn `--validity-days` nicht gesetzt ist, wählt `certbro` automatisch einen datumsabhängigen Default mit einem Sicherheitspuffer von einem Tag vor jedem CA/B-Forum-Stichtag. Die aktuellen Defaults sind `199` Tage ab `2026-03-14`, `99` Tage ab `2027-03-14` und `46` Tage ab `2029-03-14`.
+Wenn `--validity-days` nicht gesetzt ist, wählt `certbro` automatisch einen datumsabhängigen Default mit einem Sicherheitspuffer von einem Tag vor jedem CA/B-Forum-Stichtag. Die aktuellen Defaults sind `199` Tage ab `2026-03-14`, `98` Tage ab `2027-02-15` (warum diese Stufe früher kommt, steht in der [Laufzeitverwaltung](validity-management.md)) und `46` Tage ab `2029-03-14`.
 
 Nach erfolgreicher Bestellung schreibt `certbro` unter anderem:
 

@@ -285,6 +285,17 @@ func (c *Client) CreateCertificate(ctx context.Context, req TLSCertificateReques
 	return &cert, nil
 }
 
+// CancelCertificate cancels a pending order. The regfish API discards a staged
+// order (action_required, not yet sent to the CA and not yet charged) without a
+// provider call; orders that reached the CA follow the provider cancellation.
+func (c *Client) CancelCertificate(ctx context.Context, certificateID string) (*TLSCertificate, error) {
+	cert, err := requestJSON[TLSCertificate](ctx, c, http.MethodPost, "/tls/certificate/"+certificateID+"/cancel", nil)
+	if err != nil {
+		return nil, err
+	}
+	return &cert, nil
+}
+
 // ReissueCertificate submits a reissue request for an existing TLS certificate order.
 func (c *Client) ReissueCertificate(ctx context.Context, certificateID string, req TLSCertificateReissueRequest) (*TLSCertificate, error) {
 	cert, err := requestJSON[TLSCertificate](ctx, c, http.MethodPost, "/tls/certificate/"+certificateID+"/reissue", req)

@@ -71,11 +71,11 @@ For direct API clients, the current OpenAPI specification also documents program
 
 ## Validity Schedule
 
-`certbro` follows the CA/B Forum schedule for publicly trusted TLS certificate lifetimes and starts using the upcoming lower default one day earlier as a safety margin.
+`certbro` follows the CA/B Forum schedule for publicly trusted TLS certificate lifetimes and starts using the upcoming lower default one day earlier as a safety margin. The 100-day step starts on `2027-02-15`, because the regfish API and DigiCert allow at most `99` days from then on.
 
 - Certificates issued before `2026-03-14`: maximum `398` days, default `397`
-- Certificates issued on or after `2026-03-14` and before `2027-03-14`: maximum `200` days, default `199`
-- Certificates issued on or after `2027-03-14` and before `2029-03-14`: maximum `100` days, default `99`
+- Certificates issued on or after `2026-03-14` and before `2027-02-15`: maximum `200` days, default `199`
+- Certificates issued on or after `2027-02-15` and before `2029-03-14`: maximum `99` days, default `98`
 - Certificates issued on or after `2029-03-14`: maximum `47` days, default `46`
 
 If you pass `--validity-days`, `certbro` validates the requested value against the active limit before placing the order.

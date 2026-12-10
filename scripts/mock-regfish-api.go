@@ -29,6 +29,25 @@ type server struct {
 	nextID  int
 	records map[string]dnsRecord
 	certs   map[string]*certificateState
+	now     func() time.Time
+}
+
+// The regfish API sells day-priced terms of up to 199 days until 2027-02-15
+// and of up to 99 days from then on, because DigiCert issues at most 99 days
+// from 2027-03-01. Terms above 199 days are yearly contracts and not modelled.
+var shortTermSalesEffectiveAt = time.Date(2027, 2, 15, 0, 0, 0, 0, time.UTC)
+
+const (
+	legacyMaxValidityDays   = 199
+	shortMaxValidityDays    = 99
+	schemaValidationFailure = 14001
+)
+
+func maxDailyTermDays(now time.Time) int {
+	if now.Before(shortTermSalesEffectiveAt) {
+		return legacyMaxValidityDays
+	}
+	return shortMaxValidityDays
 }
 
 type certificateState struct {
@@ -68,10 +87,21 @@ func main() {
 		apiKey = "smoke-key"
 	}
 
+	now := func() time.Time { return time.Now().UTC() }
+	// REGFISH_MOCK_NOW (RFC 3339) pins the clock, e.g. to test the 99-day cut-over.
+	if raw := strings.TrimSpace(os.Getenv("REGFISH_MOCK_NOW")); raw != "" {
+		fixed, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			log.Fatalf("REGFISH_MOCK_NOW: %v", err)
+		}
+		now = func() time.Time { return fixed.UTC() }
+	}
+
 	srv := &server{
 		apiKey:  apiKey,
 		records: make(map[string]dnsRecord),
 		certs:   make(map[string]*certificateState),
+		now:     now,
 	}
 
 	listener, err := net.Listen("tcp", addr)
@@ -157,6 +187,17 @@ func (s *server) handleCreateCertificate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	now := s.now()
+	maxDays := maxDailyTermDays(now)
+	if req.ValidityDays < 0 || (req.ValidityDays > maxDays && req.ValidityDays <= legacyMaxValidityDays) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"success": false,
+			"code":    schemaValidationFailure,
+			"message": fmt.Sprintf("The requested validity_days must be between 1 and %d", maxDays),
+		})
+		return
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -169,10 +210,10 @@ func (s *server) handleCreateCertificate(w http.ResponseWriter, r *http.Request)
 		Product:      req.SKU,
 		ValidityDays: req.ValidityDays,
 		RenewalOf:    req.RenewalOfCertificateID,
-		CreatedAt:    time.Now().UTC(),
+		CreatedAt:    now,
 	}
 	if state.ValidityDays == 0 {
-		state.ValidityDays = 199
+		state.ValidityDays = maxDays
 	}
 	s.certs[id] = state
 

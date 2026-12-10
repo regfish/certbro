@@ -51,11 +51,15 @@ Official CA/B Forum maximum lifetimes:
 - from `2027-03-15`: `100` days
 - from `2029-03-15`: `47` days
 
-`certbro` schedule-aware defaults:
+The 100-day step does not reach `certbro` on the CA/B Forum date. DigiCert issues at most `99` days from `2027-03-01`, and the regfish API rejects day-priced terms above `99` days from `2027-02-15`, so that an order still waiting for validation cannot issue shorter than it was billed. `certbro` therefore switches on `2027-02-15`.
 
-- from `2026-03-14`: `199` days
-- from `2027-03-14`: `99` days
-- from `2029-03-14`: `46` days
+`certbro` limits and schedule-aware defaults:
+
+- from `2026-03-14`: maximum `200` days, default `199`
+- from `2027-02-15`: maximum `99` days, default `98`
+- from `2029-03-14`: maximum `47` days, default `46`
+
+The default stays one day below the maximum, as for the other steps.
 
 ## What Happens to Older Stored Values
 
@@ -64,8 +68,8 @@ If a managed certificate still stores a now-too-large value, `certbro renew` adj
 Example:
 
 - `example.com` was previously stored with `199` days
-- the renewal happens on or after `2027-03-14`
-- the next effective order uses `99` days
+- the renewal happens on or after `2027-02-15`
+- the next effective order uses `98` days
 - the stored `validity_days` is updated during renewal processing as the managed state is refreshed
 
 This auto-adjustment applies to stored values during renewal processing. Explicit CLI input remains strict:

@@ -109,8 +109,8 @@ func (e *providerValidationPendingError) Error() string {
 
 // Issue creates a fresh certificate order and deploys the result once issued.
 func (m *Manager) Issue(ctx context.Context, managed config.ManagedCertificate, waitTimeout, waitInterval time.Duration) (*OperationResult, error) {
-	managed.ApplyDefaults()
-	now := time.Now().UTC()
+	managed.ApplyDefaultsAt(clock())
+	now := clock()
 	if managed.CreatedAt.IsZero() {
 		managed.CreatedAt = now
 	}
@@ -127,7 +127,7 @@ func (m *Manager) Issue(ctx context.Context, managed config.ManagedCertificate, 
 
 // Import registers an existing issued certificate for future management and optional deployment.
 func (m *Manager) Import(ctx context.Context, managed config.ManagedCertificate, privateKeyPEM, csrPEM []byte) (*OperationResult, error) {
-	managed.ApplyDefaults()
+	managed.ApplyDefaultsAt(clock())
 	if strings.TrimSpace(managed.CertificateID) == "" {
 		return nil, errors.New("missing certificate_id")
 	}
@@ -169,7 +169,7 @@ func (m *Manager) Import(ctx context.Context, managed config.ManagedCertificate,
 		return nil, fmt.Errorf("managed certificate %q already exists", managed.Name)
 	}
 
-	now := time.Now().UTC()
+	now := clock()
 	if managed.CreatedAt.IsZero() {
 		managed.CreatedAt = now
 	}
@@ -225,7 +225,7 @@ func (m *Manager) Import(ctx context.Context, managed config.ManagedCertificate,
 		return nil, err
 	}
 
-	deployedAt := time.Now().UTC()
+	deployedAt := clock()
 	managed.LastDeployedAt = &deployedAt
 	if err := m.persistManaged(managed); err != nil {
 		return nil, err
@@ -253,22 +253,32 @@ func (m *Manager) Renew(ctx context.Context, names []string, force bool, validit
 		}
 	}
 
+	// One failing certificate must not keep the others from being renewed: a
+	// systemd timer run that stops at the first error leaves every later
+	// certificate to expire. Errors are collected and returned together after
+	// all targets were processed; only a cancelled context stops the run early.
 	results := make([]OperationResult, 0, len(targets))
+	var errs []error
 	for _, idx := range targets {
+		if err := ctx.Err(); err != nil {
+			errs = append(errs, err)
+			break
+		}
 		managed := m.Store.ManagedCertificates[idx]
 		result, err := m.renewOne(ctx, &managed, force, validityDaysOverride, waitTimeout, waitInterval)
 		if err != nil {
-			return results, fmt.Errorf("renew %s: %w", managed.Name, err)
+			errs = append(errs, fmt.Errorf("renew %s: %w", managed.Name, err))
+			continue
 		}
 		results = append(results, *result)
 	}
-	return results, nil
+	return results, errors.Join(errs...)
 }
 
 // renewOne resolves the correct renewal strategy for one managed certificate.
 func (m *Manager) renewOne(ctx context.Context, managed *config.ManagedCertificate, force bool, validityDaysOverride int, waitTimeout, waitInterval time.Duration) (*OperationResult, error) {
-	managed.ApplyDefaults()
-	now := time.Now().UTC()
+	managed.ApplyDefaultsAt(clock())
+	now := clock()
 
 	var remote *api.TLSCertificate
 	var err error
@@ -287,13 +297,14 @@ func (m *Manager) renewOne(ctx context.Context, managed *config.ManagedCertifica
 	if managed.PendingAction != "" || (remote != nil && (remote.Status == "pending" || (remote.Reissue != nil && isActiveReissue(remote.Reissue.Status)))) {
 		action = renewalCompletePending
 	} else {
+		// The stored value is normalized even when --validity-days overrides it
+		// for this run: the override is one-off, and the stored value is what
+		// later renewals use.
 		storedValidityDays := managed.ValidityDays
-		if validityDaysOverride == 0 {
-			effectiveValidityDays, adjusted, officialEffectiveFrom := config.NormalizeStoredValidityDaysAt(managed.ValidityDays, now)
-			if adjusted {
-				managed.ValidityDays = effectiveValidityDays
-				m.progress().Stepf("%s: stored validity_days %d exceeds the current schedule-aware limit; using %d days for the CA/B Forum limit effective %s", managed.Name, storedValidityDays, effectiveValidityDays, officialEffectiveFrom.Format("2006-01-02"))
-			}
+		effectiveValidityDays, adjusted, limit := config.NormalizeStoredValidityDaysAt(managed.ValidityDays, now)
+		if adjusted {
+			managed.ValidityDays = effectiveValidityDays
+			m.progress().Stepf("%s: stored validity_days %d exceeds the current schedule-aware limit; using %d days for the %s", managed.Name, storedValidityDays, effectiveValidityDays, limit.Describe())
 		}
 
 		originalRenewBeforeDays := managed.RenewBeforeDays
@@ -321,7 +332,7 @@ func (m *Manager) renewOne(ctx context.Context, managed *config.ManagedCertifica
 			if err := config.ValidateRenewalTiming(validityDaysOverride, managed.RenewBeforeDays, managed.ReissueLeadDays); err != nil {
 				return nil, err
 			}
-			managed.ValidityDays = validityDaysOverride
+			managed.OrderValidityDays = validityDaysOverride
 		case renewalReissue:
 			return nil, fmt.Errorf("--validity-days cannot be applied to a reissue; reissues inherit the existing contract")
 		case renewalCompletePending:
@@ -369,12 +380,15 @@ func (m *Manager) renewOne(ctx context.Context, managed *config.ManagedCertifica
 		}); err != nil {
 			return nil, err
 		}
+		if failedCertificateStatus(remote.Status) {
+			return nil, fmt.Errorf("pending order %s ended in status %s; run `certbro renew --name %s --discard-pending` to drop it and renew again", remote.ID, remote.Status, managed.Name)
+		}
 		if remote.ActionRequired {
 			m.applyRemoteState(managed, remote)
 			if err := m.persistManaged(*managed); err != nil {
 				return nil, err
 			}
-			return pendingActionRequiredResult(*managed, string(renewalCompletePending), remote, pendingMeta), nil
+			return m.flagUncompletableStagedOrder(pendingActionRequiredResult(*managed, string(renewalCompletePending), remote, pendingMeta)), nil
 		}
 		initialValidationProvisioned, err := m.ensureValidationRecordsWithChange(ctx, remote)
 		if err != nil {
@@ -397,7 +411,7 @@ func (m *Manager) renewOne(ctx context.Context, managed *config.ManagedCertifica
 				if err := m.persistManaged(*managed); err != nil {
 					return nil, err
 				}
-				return pendingActionRequiredResult(*managed, string(renewalCompletePending), actionErr.Certificate, pendingMeta), nil
+				return m.flagUncompletableStagedOrder(pendingActionRequiredResult(*managed, string(renewalCompletePending), actionErr.Certificate, pendingMeta)), nil
 			}
 			var validationPendingErr *providerValidationPendingError
 			if errors.As(err, &validationPendingErr) && validationPendingErr.Certificate != nil {
@@ -441,11 +455,12 @@ func (m *Manager) renewOne(ctx context.Context, managed *config.ManagedCertifica
 
 // startOrder creates a new certificate or renewal order and deploys it after issuance.
 func (m *Manager) startOrder(ctx context.Context, managed *config.ManagedCertificate, waitTimeout, waitInterval time.Duration, action, renewalOfCertificateID string) (*OperationResult, error) {
-	managed.ApplyDefaults()
-	if err := config.ValidateValidityDaysAt(managed.ValidityDays, time.Now().UTC()); err != nil {
+	managed.ApplyDefaultsAt(clock())
+	orderValidityDays := managed.EffectiveOrderValidityDays()
+	if err := config.ValidateValidityDaysAt(orderValidityDays, clock()); err != nil {
 		return nil, err
 	}
-	if err := config.ValidateRenewalTiming(managed.ValidityDays, managed.RenewBeforeDays, managed.ReissueLeadDays); err != nil {
+	if err := config.ValidateRenewalTiming(orderValidityDays, managed.RenewBeforeDays, managed.ReissueLeadDays); err != nil {
 		return nil, err
 	}
 
@@ -476,8 +491,8 @@ func (m *Manager) startOrder(ctx context.Context, managed *config.ManagedCertifi
 		Product:                managed.Product,
 		ProductValidationLevel: strings.TrimSpace(product.ValidationLevel),
 		OrganizationRequired:   product.OrganizationRequired,
-		RequestedAt:            time.Now().UTC(),
-		RequestedValidityDays:  managed.ValidityDays,
+		RequestedAt:            clock(),
+		RequestedValidityDays:  orderValidityDays,
 		OrganizationID:         managed.OrganizationID,
 	}
 	if err := deploy.WritePending(managed.OutputDir, deploy.PendingMaterial{
@@ -490,9 +505,9 @@ func (m *Manager) startOrder(ctx context.Context, managed *config.ManagedCertifi
 
 	switch {
 	case renewalOfCertificateID != "":
-		m.progress().Stepf("%s: starting renewal order for certificate_id %s with purchased base validity %d days", managed.Name, renewalOfCertificateID, managed.ValidityDays)
+		m.progress().Stepf("%s: starting renewal order for certificate_id %s with purchased base validity %d days", managed.Name, renewalOfCertificateID, orderValidityDays)
 	default:
-		m.progress().Stepf("%s: starting certificate order with purchased base validity %d days", managed.Name, managed.ValidityDays)
+		m.progress().Stepf("%s: starting certificate order with purchased base validity %d days", managed.Name, orderValidityDays)
 	}
 	cert, err := m.Client.CreateCertificate(ctx, api.TLSCertificateRequest{
 		SKU:                    managed.Product,
@@ -502,7 +517,7 @@ func (m *Manager) startOrder(ctx context.Context, managed *config.ManagedCertifi
 		DCVMethod:              "dns-cname-token",
 		Organization:           managed.OrganizationID,
 		RenewalOfCertificateID: renewalOfCertificateID,
-		ValidityDays:           managed.ValidityDays,
+		ValidityDays:           orderValidityDays,
 	})
 	if err != nil {
 		return nil, err
@@ -510,7 +525,7 @@ func (m *Manager) startOrder(ctx context.Context, managed *config.ManagedCertifi
 
 	managed.CertificateID = cert.ID
 	managed.PendingAction = action
-	now := time.Now().UTC()
+	now := clock()
 	managed.PendingStartedAt = &now
 	m.applyRemoteState(managed, cert)
 	if err := m.persistManaged(*managed); err != nil {
@@ -637,7 +652,7 @@ func (m *Manager) performReissue(ctx context.Context, managed *config.ManagedCer
 		CommonName:            managed.CommonName,
 		DNSNames:              managed.DNSNames,
 		Product:               managed.Product,
-		RequestedAt:           time.Now().UTC(),
+		RequestedAt:           clock(),
 		RequestedValidityDays: managed.ValidityDays,
 		OrganizationID:        managed.OrganizationID,
 	}
@@ -661,7 +676,7 @@ func (m *Manager) performReissue(ctx context.Context, managed *config.ManagedCer
 		return nil, err
 	}
 
-	now := time.Now().UTC()
+	now := clock()
 	managed.PendingAction = "reissue"
 	managed.PendingStartedAt = &now
 	m.applyRemoteState(managed, reissued)
@@ -698,7 +713,7 @@ func (m *Manager) finishDeployment(managed *config.ManagedCertificate, privateKe
 		CSRPEM:             csrPEM,
 		FullChainPEM:       fullChainPEM,
 		BundleZIP:          bundleZIP,
-		ValidityDays:       effectiveBaseValidityDays(cert.ValidityDays, managed.ValidityDays),
+		ValidityDays:       effectiveBaseValidityDays(cert.ValidityDays, managed.EffectiveOrderValidityDays()),
 		ValidFrom:          cert.ValidFrom,
 		ValidUntil:         cert.ValidUntil,
 		ContractValidUntil: cert.ContractValidUntil,
@@ -716,7 +731,7 @@ func (m *Manager) finishDeployment(managed *config.ManagedCertificate, privateKe
 		return nil, err
 	}
 
-	now := time.Now().UTC()
+	now := clock()
 	managed.PendingAction = ""
 	managed.PendingStartedAt = nil
 	managed.LastIssuedAt = &now
@@ -736,7 +751,7 @@ func (m *Manager) finishDeployment(managed *config.ManagedCertificate, privateKe
 		LiveDir:       deployResult.LiveDir,
 		Message:       message,
 	}
-	populateIssuedValidityDetails(result, effectiveBaseValidityDays(cert.ValidityDays, managed.ValidityDays), cert.ValidFrom, cert.ValidUntil)
+	populateIssuedValidityDetails(result, effectiveBaseValidityDays(cert.ValidityDays, managed.EffectiveOrderValidityDays()), cert.ValidFrom, cert.ValidUntil)
 	return result, nil
 }
 
@@ -766,7 +781,7 @@ func pendingMetadataForCertificate(meta deploy.PendingMetadata, cert *api.TLSCer
 	if cert.ValidityDays > 0 {
 		meta.RequestedValidityDays = cert.ValidityDays
 	} else if meta.RequestedValidityDays == 0 && managed != nil {
-		meta.RequestedValidityDays = managed.ValidityDays
+		meta.RequestedValidityDays = managed.EffectiveOrderValidityDays()
 	}
 	if !cert.OrganizationID.IsZero() {
 		meta.OrganizationID = cert.OrganizationID
@@ -818,6 +833,24 @@ func productMayRequireConsoleCompletion(product api.TLSProduct) bool {
 	default:
 		return false
 	}
+}
+
+// flagUncompletableStagedOrder warns when a staged order stores a term the
+// regfish Console no longer completes. From 2027-02-15 the Console refuses
+// day-priced terms above 99 days, also for orders staged before that date,
+// and asks for a new order. The result points to --discard-pending instead of
+// waiting forever.
+func (m *Manager) flagUncompletableStagedOrder(result *OperationResult) *OperationResult {
+	if result == nil || !result.ActionRequired || result.PurchasedValidityDays <= 0 {
+		return result
+	}
+	limit := config.ValidityLimitAt(clock())
+	if result.PurchasedValidityDays <= limit.MaxDays {
+		return result
+	}
+	result.Message = fmt.Sprintf("staged order stores %d days, above the %d-day maximum under the %s; the regfish Console will refuse to complete it, run `certbro renew --name %s --discard-pending` and renew again", result.PurchasedValidityDays, limit.MaxDays, limit.Describe(), result.Name)
+	m.progress().Stepf("%s: %s", result.Name, result.Message)
+	return result
 }
 
 func pendingActionRequiredResult(managed config.ManagedCertificate, action string, cert *api.TLSCertificate, pendingMeta deploy.PendingMetadata) *OperationResult {
@@ -1213,11 +1246,11 @@ func (m *Manager) applyRemoteState(managed *config.ManagedCertificate, cert *api
 	managed.ValidFrom = cert.ValidFrom
 	managed.ValidUntil = cert.ValidUntil
 	managed.ContractValidUntil = cert.ContractValidUntil
-	managed.UpdatedAt = time.Now().UTC()
+	managed.UpdatedAt = clock()
 }
 
 func (m *Manager) persistManaged(managed config.ManagedCertificate) error {
-	managed.UpdatedAt = time.Now().UTC()
+	managed.UpdatedAt = clock()
 	if err := config.SaveManagedCertificate(managed.OutputDir, managed); err != nil {
 		return err
 	}

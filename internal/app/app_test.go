@@ -327,7 +327,7 @@ func TestNewClientRequiresVerifiedConfiguredKey(t *testing.T) {
 		t.Fatalf("newClient() error = %v, want verified-key error", err)
 	}
 
-	now := time.Now().UTC()
+	now := clock()
 	store.APIKeyValidatedAt = &now
 	client, err := app.newClient(rootOptions{}, store)
 	if err != nil {
@@ -347,7 +347,7 @@ func TestNewClientIgnoresUserAgentInstanceEnvVar(t *testing.T) {
 	t.Setenv("REGFISH_API_KEY", "ambient-key")
 	t.Setenv("REGFISH_API_BASE", "https://ambient.invalid")
 
-	now := time.Now().UTC()
+	now := clock()
 	app := &App{Version: "test"}
 	store := &config.Store{
 		Version:           config.CurrentVersion,
@@ -375,7 +375,7 @@ func TestNewClientIgnoresUserAgentInstanceEnvVar(t *testing.T) {
 func TestStoreForRenewPreservesVerifiedAPIConfiguration(t *testing.T) {
 	root := t.TempDir()
 	outputDir := filepath.Join(root, "example.com")
-	validatedAt := time.Now().UTC().Round(time.Second)
+	validatedAt := clock().Round(time.Second)
 
 	managed := config.ManagedCertificate{
 		Name:          "example-com",
@@ -412,6 +412,66 @@ func TestStoreForRenewPreservesVerifiedAPIConfiguration(t *testing.T) {
 	}
 }
 
+// TestStoreForRenewKeepsCertificatesOutsideCertificatesDir guards against
+// losing certificates issued with an --output-dir outside the certificates
+// directory: they are only known from state.json and must survive the merge.
+func TestStoreForRenewKeepsCertificatesOutsideCertificatesDir(t *testing.T) {
+	certificatesDir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside.example")
+
+	inside := config.ManagedCertificate{
+		Name:          "inside-example",
+		CommonName:    "inside.example",
+		OutputDir:     filepath.Join(certificatesDir, "inside.example"),
+		CertificateID: "INSIDE-NEW",
+	}
+	if err := config.SaveManagedCertificate(inside.OutputDir, inside); err != nil {
+		t.Fatalf("SaveManagedCertificate() error = %v", err)
+	}
+
+	store := &config.Store{Version: config.CurrentVersion}
+	// Stale state entry of the discovered certificate: discovery wins.
+	store.UpsertManagedCertificate(config.ManagedCertificate{Name: "inside-example", CommonName: "inside.example", OutputDir: inside.OutputDir, CertificateID: "INSIDE-OLD"})
+	// Removed from the certificates directory: must not come back from state.
+	store.UpsertManagedCertificate(config.ManagedCertificate{Name: "gone-example", CommonName: "gone.example", OutputDir: filepath.Join(certificatesDir, "gone.example"), CertificateID: "GONE"})
+	// Issued with --output-dir elsewhere: only state knows it.
+	store.UpsertManagedCertificate(config.ManagedCertificate{Name: "outside-example", CommonName: "outside.example", OutputDir: outside, CertificateID: "OUTSIDE"})
+	// Same output directory as a discovered certificate under another name: deduplicated.
+	store.UpsertManagedCertificate(config.ManagedCertificate{Name: "alias", CommonName: "inside.example", OutputDir: inside.OutputDir, CertificateID: "ALIAS"})
+
+	renewStore, err := (&App{}).storeForRenew(rootOptions{CertificatesDir: certificatesDir}, store)
+	if err != nil {
+		t.Fatalf("storeForRenew() error = %v", err)
+	}
+	got := map[string]string{}
+	for _, cert := range renewStore.ManagedCertificates {
+		got[cert.Name] = cert.CertificateID
+	}
+	want := map[string]string{"inside-example": "INSIDE-NEW", "outside-example": "OUTSIDE"}
+	if len(got) != len(want) || got["inside-example"] != want["inside-example"] || got["outside-example"] != want["outside-example"] {
+		t.Fatalf("renewStore certificates = %v, want %v", got, want)
+	}
+}
+
+func TestPathWithinDir(t *testing.T) {
+	for _, tc := range []struct {
+		dir, path string
+		want      bool
+	}{
+		{"/etc/certbro/certs", "/etc/certbro/certs", true},
+		{"/etc/certbro/certs", "/etc/certbro/certs/example.com", true},
+		{"/etc/certbro/certs/", "/etc/certbro/certs/a/../b", true},
+		{"/etc/certbro/certs", "/etc/certbro/certs-other/example.com", false},
+		{"/etc/certbro/certs", "/etc/ssl/example.com", false},
+		{"/etc/certbro/certs", "/etc/certbro/certs/../example.com", false},
+		{"/etc/certbro/certs", "/etc/certbro/certs/..hidden", true},
+	} {
+		if got := pathWithinDir(tc.dir, tc.path); got != tc.want {
+			t.Fatalf("pathWithinDir(%q, %q) = %v, want %v", tc.dir, tc.path, got, tc.want)
+		}
+	}
+}
+
 func TestRunListIncludesPendingCompletionDetails(t *testing.T) {
 	outputDir := filepath.Join(t.TempDir(), "example.com")
 	if err := deploy.WritePending(outputDir, deploy.PendingMaterial{
@@ -422,7 +482,7 @@ func TestRunListIncludesPendingCompletionDetails(t *testing.T) {
 			CertificateID:         "OVPENDING",
 			CommonName:            "example.com",
 			Product:               "SecureSite",
-			RequestedAt:           time.Now().UTC(),
+			RequestedAt:           clock(),
 			RequestedValidityDays: 199,
 			ActionRequired:        true,
 			PendingReason:         "organization_required",
